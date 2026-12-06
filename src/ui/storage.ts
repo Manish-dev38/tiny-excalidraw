@@ -1,4 +1,5 @@
 import { defaultFileName } from '../core/boardFile'
+import type { WritableFileHandle } from './fileAccess'
 
 export interface StoredBoard {
   roomId: string
@@ -6,6 +7,12 @@ export interface StoredBoard {
   data: string
   updatedAt: number
   fileName: string
+  /**
+   * Writable handle for the board's `.whiteboard` file, when the browser
+   * supports the File System Access API. IndexedDB clones it; the localStorage
+   * fallback drops it because handles are not JSON-serializable.
+   */
+  fileHandle?: WritableFileHandle
 }
 
 /** Kept for callers that only need the home-screen row shape. */
@@ -36,8 +43,12 @@ const BOARDS_STORE = 'boards'
 const META_STORE = 'meta'
 
 function withFileName(board: Partial<StoredBoard> & { roomId: string; data: string; updatedAt: number }): StoredBoard {
+  // Deliberately rebuild the record: localStorage data never carries a file
+  // handle, and unknown JSON keys must not leak back into the app.
   return {
-    ...board,
+    roomId: board.roomId,
+    data: board.data,
+    updatedAt: board.updatedAt,
     fileName:
       board.fileName ??
       defaultFileName(board.roomId, new Date(board.updatedAt || Date.now())),
@@ -103,7 +114,13 @@ export function createLocalStorageBoardRepository(store: BoardStore): BoardRepos
   }
 
   const writeBoards = (boards: StoredBoard[]) => {
-    store.setItem(LEGACY_BOARDS_KEY, JSON.stringify(capBoards(boards)))
+    const plain = capBoards(boards).map((board) => ({
+      roomId: board.roomId,
+      data: board.data,
+      updatedAt: board.updatedAt,
+      fileName: board.fileName,
+    }))
+    store.setItem(LEGACY_BOARDS_KEY, JSON.stringify(plain))
   }
 
   const readMeta = (): Record<string, unknown> => {

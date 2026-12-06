@@ -192,10 +192,21 @@ bundle weight.
 
 ### Save and Save As
 
-- **Save** downloads the complete scene immediately using the board's remembered
-  filename; `Ctrl/Cmd+S` does the same and suppresses the browser's page-save dialog.
-- **Save As** (`Ctrl/Cmd+Shift+S`, also in the `…` menu) opens a native `<dialog>` with a
-  filename field, remembers the chosen name per board, and downloads.
+- **Save** writes the complete scene immediately. On Chromium desktop (Chrome, Edge,
+  Brave) it overwrites the board's remembered `.whiteboard` file through the File System
+  Access API and shows a “Saved to …” toast. `Ctrl/Cmd+S` does the same and suppresses the
+  browser's page-save dialog.
+- The first Save for a board without a remembered file (opened from Recents, or imported
+  through the fallback file input) asks once where to save, then remembers that file.
+  Cancelling leaves the board untouched.
+- If the remembered file was moved or deleted, Save asks for a new location once and
+  remembers it.
+- If write permission is denied, or the browser has no File System Access API (Firefox,
+  Safari, mobile), Save downloads a copy instead and says so. Downloads cannot overwrite
+  a file on disk; that is a browser rule, not an app preference.
+- **Save As** (`Ctrl/Cmd+Shift+S`, also in the `…` menu) opens the native save picker on
+  Chromium and makes the chosen file the remembered one. Elsewhere it opens a native
+  `<dialog>` with a filename field and downloads.
 - Default filename: `whiteboard-<roomId>-<YYYY-MM-DD>.whiteboard`.
 - An explicit `.whiteboard` or `.json` suffix is preserved; otherwise `.whiteboard` is
   appended. Path separators, control characters, and unsafe characters are stripped.
@@ -236,22 +247,33 @@ bundle weight.
 ### Import behaviour
 
 - Import is available in the `…` menu and from the home screen.
+- On Chromium, import uses the native open picker and remembers the chosen file as the
+  board's save target; elsewhere it uses a normal file input.
 - Inside a board, import keeps the current room id and share link, asks for confirmation
   only when the scene is non-empty, replaces the scene, fits it locally, clears history,
   and broadcasts an atomic `replace` message to the peer.
 - A peer receiving `replace` swaps its scene, closes any open text editor, clears its
   history, and keeps its viewport.
-- Home import creates a new room, opens the imported scene, stores the board, and adopts
-  the source filename. A file's saved `roomId` is metadata only.
+- Home import creates a new room, opens the imported scene fitted to the viewport, stores
+  the board, and adopts the source filename. A file's saved `roomId` is metadata only.
+- Opening a non-empty board from a room link, Recents, or a home import fits it to the
+  viewport; the viewport is not persisted, so this avoids opening mostly off-screen.
 - Invalid files leave the current drawing untouched and show a specific error dialog.
 
 ### Autosave and restore
 
-- Scene changes autosave through the repository after a trailing 300 ms debounce.
+- Scene changes autosave through the repository after a trailing 300 ms debounce. The
+  debounced autosave only updates IndexedDB; the `.whiteboard` file changes only on an
+  explicit Save or Save As.
+- The writable file handle is stored with the board in IndexedDB. The localStorage
+  fallback omits it because handles are not JSON-serializable; those boards fall back to
+  a download or a one-time save prompt.
 - Status shows `Saving…`, `Saved`, or `Not saved` (with the reason in a tooltip) beside
   the Save button; below 720 px it collapses to a coloured dot.
 - A failed write retries on the next edit and on page hide. Pending writes flush on
   `pagehide`, when the page becomes hidden, and before returning home.
+- If a stored scene fails validation, the app shows an error and stays on the home screen
+  instead of mounting an empty editor that would autosave over the board.
 - A bare URL reopens the last active room; opening a room link remembers it; Back to
   home clears both the hash and the resume pointer, so a reload stays on home.
 - Legacy localStorage boards migrate once, only when missing from IndexedDB, leaving the
@@ -264,8 +286,9 @@ bundle weight.
   stack, element geometry, elbow routing, proportional arrow bindings and anchors,
   resizing and handle hit-testing, text measurement/wrapping, bound-label layout and
   deletion cascades, v1/v2→v3 migration, serialization/export, board-file validation,
-  clipboard cloning, text-edit rules, room-id generation). The suite is 23 files /
-  250 tests.
+  clipboard cloning, text-edit rules, room-id generation, viewport fitting, file-access
+  wrappers, stored-handle rules, and the corrupt-board restore guard). The suite is
+  25 files / 276 tests.
 - Interactions that need a DOM (marquee, clipboard shortcuts, inline text editing,
   dragging bound arrows) are verified in the browser against the running app.
 - Type-safe: strict TypeScript throughout. No `any` leaks at module boundaries.
@@ -275,8 +298,9 @@ bundle weight.
 
 - Voice/video, images, frames, embeds, laser/freedraw pressure modes, multi-user (>2),
   cloud persistence/accounts, real Excalidraw file format compat, mobile PWA offline.
-- Silent overwrite of a chosen file via the File System Access API, board titles, and
-  persisting viewport/tool/selection per board.
+- Board titles and persisting viewport/tool/selection per board.
+- In-place file saving on Firefox, Safari, and mobile browsers; those fall back to a
+  download because they do not implement the File System Access API.
 - Element rotation, curved or multi-segment arrow routing beyond the elbow, per-segment
   arrow editing, and cross-application clipboard paste.
 
@@ -289,7 +313,8 @@ bundle weight.
 4. Pan/zoom works within bounds.
 5. PNG & SVG export work, including elbow arrows with heads, dashes, wrapped text, bound
    labels, and infrastructure shapes.
-6. Save, Save As, and Import round-trip editable `.whiteboard` files (v3, with v1/v2
+6. Save overwrites the remembered `.whiteboard` file on Chromium, falls back to a copy
+   download elsewhere, and Save As/Import round-trip editable files (v3, with v1/v2
    migration on import).
 7. Autosave shows its status, flushes when leaving, and reopens the last board.
 8. Multi-select, the internal clipboard, text re-editing, and proportional arrow

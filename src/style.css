@@ -1101,6 +1101,32 @@ button {
   outline-offset: 2px;
 }
 
+/* --- Toasts --- */
+.toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.app-toast {
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 999px;
+  background: var(--chrome-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  box-shadow: 0 12px 36px rgb(0 0 0 / 0.4);
+}
+
 /* --- Inline text editor --- */
 textarea.editing {
   position: fixed;

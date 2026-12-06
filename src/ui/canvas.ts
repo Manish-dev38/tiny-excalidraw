@@ -14,8 +14,19 @@ import {
   serializeBoardFile,
 } from '../core/boardFile'
 import { downloadTextFile } from './download'
-import { confirmReplaceBoard, showImportError, showSaveAsDialog } from './dialogs'
+import { confirmReplaceBoard, showImportError, showSaveAsDialog, showToast } from './dialogs'
 import { createAutosave, type Autosave, type AutosaveState } from './autosave'
+import {
+  ensureWritePermission,
+  isNotFoundError,
+  isPermissionError,
+  pickBoardSaveTarget,
+  pickBoardToOpen,
+  supportsFileAccess,
+  writeBoardFile,
+  type PickedBoardFile,
+  type WritableFileHandle,
+} from './fileAccess'
 import { bboxOf } from '../core/geometry'
 import type { Point } from '../core/types'
 import type { RectLikeType } from '../core/types'
@@ -80,7 +91,7 @@ import {
 import { THEME_VARS } from './palette'
 import type { Theme } from './palette'
 import type { BoardRepository } from './storage'
-import { screenToScene, sceneToScreen, zoomAt, panBy } from './viewport'
+import { screenToScene, sceneToScreen, zoomAt, panBy, fitViewport } from './viewport'
 import type { Viewport } from './viewport'
 import { hitTestTop, translateElement, acceptsStyle, elementsInRect } from './select'
 import type { ExcalidrawElement } from '../core/types'
@@ -135,6 +146,7 @@ export interface CanvasMount {
   repo: BoardRepository
   initialScene?: Scene
   fileName?: string
+  fileHandle?: WritableFileHandle
   onHome?(): void
 }
 
@@ -176,6 +188,8 @@ export class CanvasApp {
   private saveState: AutosaveState = { status: 'saved' }
   private finishText: ((keep: boolean) => void) | null = null
   private fileName: string
+  private fileHandle: WritableFileHandle | null
+  private fitPending = false
   private fileInput: HTMLInputElement
   /** How many times the same clipboard has been pasted; fans out the offset. */
   private pasteCount = 0
@@ -186,6 +200,8 @@ export class CanvasApp {
     this.scene = mount.initialScene ?? createScene()
     this.history = createHistory()
     this.fileName = mount.fileName ?? defaultFileName(mount.roomId)
+    this.fileHandle = mount.fileHandle ?? null
+    this.fitPending = (mount.initialScene?.elements.length ?? 0) > 0
 
     this.canvas = document.createElement('canvas')
     this.canvas.className = 'canvas'
@@ -221,6 +237,7 @@ export class CanvasApp {
           data: serializeScene(this.scene),
           updatedAt: Date.now(),
           fileName: this.fileName,
+          fileHandle: this.fileHandle ?? undefined,
         }),
       onStatus: (state) => {
         this.saveState = state
@@ -286,14 +303,13 @@ export class CanvasApp {
         this.panelMode = visible ? 'closed' : 'open'
         this.syncUi()
       },
-      onSave: () => this.saveBoardFile(),
+      onSave: () => {
+        void this.saveBoardFile()
+      },
       onSaveAs: () => {
         void this.saveBoardAsFile()
       },
-      onImport: () => {
-        this.commitOpenEditor()
-        this.fileInput.click()
-      },
+      onImport: () => this.chooseImport(),
       onShare: () => {
         const url = buildRoomUrl(this.mount.roomId)
         void copyText(url).then((ok) =>
@@ -541,6 +557,11 @@ export class CanvasApp {
       this.canvas.width = bw
       this.canvas.height = bh
     }
+    if (this.fitPending) {
+      this.fitPending = false
+      this.fitToScene()
+      return
+    }
     this.render()
   }
 
@@ -697,7 +718,7 @@ export class CanvasApp {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
         if (e.shiftKey) void this.saveBoardAsFile()
-        else this.saveBoardFile()
+        else void this.saveBoardFile()
         return
       }
       if (this.isEditingText()) return
@@ -800,13 +821,64 @@ export class CanvasApp {
     this.finishText?.(true)
   }
 
-  private saveBoardFile(): void {
+  private async saveBoardFile(): Promise<void> {
     this.commitOpenEditor()
-    downloadTextFile(this.fileName, serializeBoardFile(this.scene, this.mount.roomId))
+    const text = serializeBoardFile(this.scene, this.mount.roomId)
+    let handle = this.fileHandle
+
+    if (!handle) {
+      if (!supportsFileAccess()) {
+        this.downloadBoardCopy(text)
+        showToast(`Downloaded ${this.fileName}`)
+        return
+      }
+      handle = await this.pickSaveTarget()
+      if (!handle) return
+      await this.adoptHandle(handle)
+    }
+
+    let result = await this.writeToHandle(handle, text)
+    if (result === 'missing') {
+      handle = await this.pickSaveTarget()
+      if (!handle) return
+      await this.adoptHandle(handle)
+      result = await this.writeToHandle(handle, text)
+    }
+
+    if (result === 'saved') {
+      showToast(`Saved to ${handle.name}`)
+      return
+    }
+    this.downloadBoardCopy(text)
+    showToast(
+      result === 'denied'
+        ? 'File access was denied — downloaded a copy instead.'
+        : "Couldn't write to that file — downloaded a copy instead.",
+    )
   }
 
   private async saveBoardAsFile(): Promise<void> {
     this.commitOpenEditor()
+    const text = serializeBoardFile(this.scene, this.mount.roomId)
+
+    if (supportsFileAccess()) {
+      const handle = await this.pickSaveTarget()
+      if (!handle) return
+      await this.adoptHandle(handle)
+      const result = await this.writeToHandle(handle, text)
+      if (result === 'saved') {
+        showToast(`Saved to ${handle.name}`)
+        return
+      }
+      this.downloadBoardCopy(text)
+      showToast(
+        result === 'denied'
+          ? 'File access was denied — downloaded a copy instead.'
+          : "Couldn't write to that file — downloaded a copy instead.",
+      )
+      return
+    }
+
     const chosen = await showSaveAsDialog(this.fileName)
     if (chosen === null) return
     this.fileName = normalizeFileName(
@@ -815,10 +887,78 @@ export class CanvasApp {
     )
     this.autosave.change()
     await this.autosave.flush()
-    downloadTextFile(this.fileName, serializeBoardFile(this.scene, this.mount.roomId))
+    this.downloadBoardCopy(text)
+    showToast(`Downloaded ${this.fileName}`)
   }
 
-  private async importBoardFile(file: File): Promise<void> {
+  private downloadBoardCopy(text: string): void {
+    downloadTextFile(this.fileName, text)
+  }
+
+  private async pickSaveTarget(): Promise<WritableFileHandle | null> {
+    try {
+      return await pickBoardSaveTarget(this.fileName)
+    } catch {
+      return null
+    }
+  }
+
+  private async pickBoardFile(): Promise<PickedBoardFile | null> {
+    try {
+      return await pickBoardToOpen()
+    } catch {
+      return null
+    }
+  }
+
+  /** Remembers a new save target and persists it with the board. */
+  private async adoptHandle(handle: WritableFileHandle): Promise<void> {
+    this.fileHandle = handle
+    this.fileName = normalizeFileName(handle.name, defaultFileName(this.mount.roomId))
+    this.autosave.change()
+    await this.autosave.flush()
+  }
+
+  private async writeToHandle(
+    handle: WritableFileHandle,
+    text: string,
+  ): Promise<'saved' | 'missing' | 'denied' | 'error'> {
+    if (!(await ensureWritePermission(handle))) return 'denied'
+    try {
+      // `createWritable` silently recreates a deleted file, so check first;
+      // a moved/renamed target should prompt for a new location instead.
+      await handle.getFile()
+    } catch (error) {
+      return isNotFoundError(error) ? 'missing' : 'error'
+    }
+    try {
+      await writeBoardFile(handle, text)
+      return 'saved'
+    } catch (error) {
+      if (isNotFoundError(error)) return 'missing'
+      if (isPermissionError(error)) return 'denied'
+      return 'error'
+    }
+  }
+
+  private chooseImport(): void {
+    this.commitOpenEditor()
+    if (!supportsFileAccess()) {
+      this.fileInput.click()
+      return
+    }
+    void this.importFromPicker()
+  }
+
+  private async importFromPicker(): Promise<void> {
+    const picked = await this.pickBoardFile()
+    if (picked) await this.importBoardFile(picked.file, picked.handle)
+  }
+
+  private async importBoardFile(
+    file: File,
+    fileHandle: WritableFileHandle | null = null,
+  ): Promise<void> {
     if (file.size > MAX_FILE_BYTES) {
       await showImportError('This file is too large (max 5 MB).')
       return
@@ -837,6 +977,7 @@ export class CanvasApp {
     this.scene = parsed.scene
     this.history = createHistory()
     this.selectedIds = []
+    this.fileHandle = fileHandle
     this.fileName = fileNameFromSource(
       file.name,
       defaultFileName(this.mount.roomId),
@@ -846,6 +987,7 @@ export class CanvasApp {
     this.render()
     this.syncUi()
     this.autosave.change()
+    showToast(`Imported ${file.name}`)
   }
 
   private toScene(e: { clientX: number; clientY: number }): Point {
@@ -1652,28 +1794,21 @@ export class CanvasApp {
 
   private fitToScene() {
     if (this.scene.elements.length === 0) return
-    const b = bboxOf(this.scene.elements[0])
-    let minX = b.minX, minY = b.minY, maxX = b.maxX, maxY = b.maxY
+    let bounds = bboxOf(this.scene.elements[0])
     for (const el of this.scene.elements.slice(1)) {
       const c = bboxOf(el)
-      minX = Math.min(minX, c.minX)
-      minY = Math.min(minY, c.minY)
-      maxX = Math.max(maxX, c.maxX)
-      maxY = Math.max(maxY, c.maxY)
+      bounds = {
+        minX: Math.min(bounds.minX, c.minX),
+        minY: Math.min(bounds.minY, c.minY),
+        maxX: Math.max(bounds.maxX, c.maxX),
+        maxY: Math.max(bounds.maxY, c.maxY),
+      }
     }
-    const w = maxX - minX
-    const h = maxY - minY
-    const pad = 40
-    const zoom = Math.min(
-      4,
-      Math.max(
-        0.1,
-        Math.min((this.canvas.clientWidth - pad * 2) / (w || 1), (this.canvas.clientHeight - pad * 2) / (h || 1)),
-      ),
+    this.viewport = fitViewport(
+      bounds,
+      this.canvas.clientWidth,
+      this.canvas.clientHeight,
     )
-    const x = (this.canvas.clientWidth - w * zoom) / 2 - minX * zoom
-    const y = (this.canvas.clientHeight - h * zoom) / 2 - minY * zoom
-    this.viewport = { zoom, x, y }
     this.render()
     this.syncUi()
   }
