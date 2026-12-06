@@ -1,6 +1,6 @@
 import './style.css'
 import { generateRoomId, parseRoomFromHash } from './core/room'
-import { deserializeScene, serializeScene } from './core/serialize'
+import { serializeScene } from './core/serialize'
 import {
   defaultFileName,
   fileNameFromSource,
@@ -10,7 +10,9 @@ import {
 import { openBoardRepository, type BoardRepository } from './ui/storage'
 import { renderHome } from './ui/home'
 import { CanvasApp } from './ui/canvas'
-import { showImportError } from './ui/dialogs'
+import { showBoardLoadError, showImportError } from './ui/dialogs'
+import { pickBoardToOpen, supportsFileAccess, type WritableFileHandle } from './ui/fileAccess'
+import { restoreStoredBoard } from './ui/restore'
 import type { Scene } from './core/scene'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
@@ -28,7 +30,29 @@ homeImportInput.addEventListener('change', () => {
 })
 document.body.appendChild(homeImportInput)
 
-async function importBoardFromHome(file: File) {
+/** Chromium opens the native picker; everything else uses the hidden input. */
+function chooseBoardFromHome(): void {
+  if (!supportsFileAccess()) {
+    homeImportInput.click()
+    return
+  }
+  void importBoardFromHomeViaPicker()
+}
+
+async function importBoardFromHomeViaPicker(): Promise<void> {
+  let picked: Awaited<ReturnType<typeof pickBoardToOpen>>
+  try {
+    picked = await pickBoardToOpen()
+  } catch {
+    picked = null
+  }
+  if (picked) await importBoardFromHome(picked.file, picked.handle)
+}
+
+async function importBoardFromHome(
+  file: File,
+  fileHandle: WritableFileHandle | null = null,
+) {
   if (file.size > MAX_FILE_BYTES) {
     await showImportError('This file is too large (max 5 MB).')
     return
@@ -50,6 +74,7 @@ async function importBoardFromHome(file: File) {
     data: serializeScene(parsed.scene),
     updatedAt: Date.now(),
     fileName,
+    fileHandle: fileHandle ?? undefined,
   })
   await navigateToRoom(roomId)
 }
@@ -58,19 +83,28 @@ async function navigateToRoom(roomId: string) {
   history.replaceState(null, '', `#room=${encodeURIComponent(roomId)}`)
   await repo.setMeta('lastRoomId', roomId).catch(() => {})
   let initialScene: Scene | undefined
+  let fileHandle: WritableFileHandle | undefined
+  let fileName: string | undefined
   const saved = await repo.get(roomId)
   if (saved) {
-    try {
-      initialScene = deserializeScene(saved.data)
-    } catch {
-      initialScene = undefined
+    const restored = restoreStoredBoard(saved.data)
+    if (!restored.scene) {
+      // Never mount an empty editor over a board that failed to load.
+      history.replaceState(null, '', window.location.pathname + window.location.search)
+      await renderHomeScreen()
+      if (restored.error) await showBoardLoadError(restored.error)
+      return
     }
+    initialScene = restored.scene
+    fileHandle = saved.fileHandle
+    fileName = saved.fileName
   }
   const canvas = new CanvasApp({
     roomId,
     repo,
     initialScene,
-    fileName: saved?.fileName,
+    fileName,
+    fileHandle,
     onHome: () => {
       void renderHomeScreen()
     },
@@ -86,7 +120,7 @@ async function renderHomeScreen() {
       onNewRoom: () => {
         void navigateToRoom(generateRoomId())
       },
-      onImport: () => homeImportInput.click(),
+      onImport: () => chooseBoardFromHome(),
       onOpenRoom: (id) => {
         void navigateToRoom(id)
       },

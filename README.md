@@ -43,11 +43,15 @@ to run.
   pre-filled. Text uses real font metrics and word wrapping, has 16/20/28/36 px sizes and
   left/centre/right alignment, inherits the stroke colour, and exports as multiple lines
 - Real-time collaboration with live cursor presence, including name labels
-- **Save** (`Ctrl/Cmd+S`) downloads the whole board as an editable `.whiteboard` JSON
-  file; **Save As** (`Ctrl/Cmd+Shift+S`) lets you choose and remember its filename
+- **Save** (`Ctrl/Cmd+S`) overwrites the board's remembered `.whiteboard` file on
+  Chrome/Edge/Brave (the first save asks where); other browsers download a copy.
+  **Save As** (`Ctrl/Cmd+Shift+S`) chooses a new file and remembers it
 - **Import** restores a `.whiteboard` or `.json` file into the current room (keeping its
-  share link) or into a new room from the home screen; invalid files are rejected
-  without touching the current drawing
+  share link) or into a new room from the home screen; on Chromium the imported file
+  becomes the Save target, and invalid files are rejected without touching the current
+  drawing
+- Opened and imported boards are fitted to the view, so large drawings don't open
+  mostly off-screen
 - **Autosave** stores the scene in IndexedDB after a short debounce and shows
   `Saving…` / `Saved` / `Not saved`; reopening a bare URL resumes the last board
 - Boards persist in IndexedDB (with a localStorage fallback and one-time migration),
@@ -61,7 +65,7 @@ to run.
 ```bash
 npm install
 npm run dev        # dev server
-npm test           # vitest suite (250 tests)
+npm test           # vitest suite (276 tests)
 npm run build      # type-check + production build to dist/
 ```
 
@@ -81,18 +85,26 @@ npm run build      # type-check + production build to dist/
 
 ## Saving and restoring boards
 
-- Click **Save** (or press `Ctrl/Cmd+S`) to download the board as
-  `whiteboard-<roomId>-<date>.whiteboard`. The file is plain JSON containing the whole
-  editable scene.
-- Use **Save As…** in the `…` menu (or `Ctrl/Cmd+Shift+S`) to pick a filename. The name
-  is remembered per board and reused by later saves.
+- Click **Save** (or press `Ctrl/Cmd+S`) to write the board back to its
+  `whiteboard-<roomId>-<date>.whiteboard` file. In Chrome, Edge, and Brave the browser
+  asks for permission the first time and then overwrites the file in place; other
+  browsers download a fresh copy instead.
+- If the board has no remembered file yet (for example one opened from Recents), the
+  first Save asks where to put it, then reuses that file. **Save As…** in the `…` menu
+  (or `Ctrl/Cmd+Shift+S`) chooses a different file.
+- If the remembered file was moved or deleted, Save asks for a new location. If you deny
+  write permission, the app downloads a copy and tells you.
 - **Import board** in the `…` menu replaces the current drawing after confirmation and
   keeps the room link intact, so collaborators stay connected. On the home screen,
-  **Import a board** opens the file in a new room.
+  **Import a board** opens the file in a new room. Imported and reopened boards are
+  fitted to the view.
 - Invalid, oversized, or unsupported files (including images) are rejected with a clear
   message and leave the current drawing untouched.
-- Your work is autosaved to IndexedDB as you draw. Closing the tab and reopening the app
-  returns you to the last board; **Back to home** clears that pointer.
+- Your work is autosaved to IndexedDB as you draw; the `.whiteboard` file changes only
+  when you press Save. Closing the tab and reopening the app returns you to the last
+  board; **Back to home** clears that pointer.
+- If a stored board is damaged, the app reports it instead of opening an empty canvas
+  and overwriting the saved data.
 
 ## Deploy to Netlify
 
@@ -116,8 +128,8 @@ src/
   ui/         canvas app, renderer, toolbar (+ shapes picker), chrome,
               properties, ui-state rules, home screen, viewport, element
               factories, selection, clipboard, text editing, eraser,
-              downloads, dialogs, autosave controller, storage repository
-              (IndexedDB + localStorage fallback)
+              downloads, dialogs, file-access wrappers, restore guard, autosave
+              controller, storage repository (IndexedDB + localStorage fallback)
 ```
 
 The core domain logic is developed test-first (TDD) — see `src/**/*.test.ts`.

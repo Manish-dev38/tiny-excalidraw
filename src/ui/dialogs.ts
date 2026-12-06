@@ -71,6 +71,40 @@ export function showImportError(reason: string): Promise<void> {
   }).then(() => undefined)
 }
 
+export function showBoardLoadError(reason: string): Promise<void> {
+  return openDialog({
+    title: "Couldn't open this board",
+    body: reason,
+    confirmLabel: 'Close',
+    cancelLabel: null,
+  }).then(() => undefined)
+}
+
+let toastHost: HTMLElement | null = null
+
+/** Short, non-blocking status message (saved, downloaded, fallback). */
+export function showToast(message: string, duration = 2600): void {
+  if (typeof document === 'undefined') return
+  if (!toastHost) {
+    toastHost = document.createElement('div')
+    toastHost.className = 'toast-host'
+    document.body.appendChild(toastHost)
+  }
+  const toast = document.createElement('div')
+  toast.className = 'app-toast'
+  toast.setAttribute('role', 'status')
+  toast.textContent = message
+  toastHost.appendChild(toast)
+
+  window.setTimeout(() => {
+    toast.remove()
+    if (toastHost && toastHost.childElementCount === 0) {
+      toastHost.remove()
+      toastHost = null
+    }
+  }, duration)
+}
+
 /** Returns the chosen name, or null when the dialog is cancelled. */
 export function showSaveAsDialog(initialName: string): Promise<string | null> {
   return new Promise((resolve) => {

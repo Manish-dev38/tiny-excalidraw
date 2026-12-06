@@ -8,6 +8,18 @@ import {
   type BoardStore,
   type StoredBoard,
 } from './storage'
+import type { WritableFileHandle } from './fileAccess'
+
+function fakeHandle(name = 'board.whiteboard'): WritableFileHandle {
+  return {
+    name,
+    getFile: async () => new File([''], name),
+    createWritable: async () => ({
+      write: async () => {},
+      close: async () => {},
+    }),
+  }
+}
 
 function memoryStore(): BoardStore {
   const data = new Map<string, string>()
@@ -58,6 +70,14 @@ describe('memory board repository', () => {
     expect(await repo.getMeta('lastRoomId')).toBe('abc')
     expect(await repo.getMeta('missing')).toBeNull()
   })
+
+  it('keeps a writable file handle with the board', async () => {
+    const repo = createMemoryBoardRepository()
+    const handle = fakeHandle()
+    await repo.save({ ...board('abc'), fileHandle: handle })
+
+    expect((await repo.get('abc'))?.fileHandle).toBe(handle)
+  })
 })
 
 describe('localStorage board repository', () => {
@@ -82,6 +102,15 @@ describe('localStorage board repository', () => {
     )
     const [stored] = await createLocalStorageBoardRepository(store).list()
     expect(stored.fileName).toContain('whiteboard-legacy-')
+  })
+
+  it('drops file handles because localStorage cannot serialize them', async () => {
+    const store = memoryStore()
+    const repo = createLocalStorageBoardRepository(store)
+    await repo.save({ ...board('abc'), fileHandle: fakeHandle() })
+
+    expect((await repo.get('abc'))?.fileHandle).toBeUndefined()
+    expect(store.getItem('tiny-excalidraw.boards')).not.toContain('fileHandle')
   })
 })
 
